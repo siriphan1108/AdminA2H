@@ -1,11 +1,11 @@
 {
-    "name": "admin_a2h",
-    "short_name": "admin_a2h",
+    "name": "A2 Property Admin",
+    "short_name": "A2 Admin",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#121E4E",
+    "theme_color": "#121E4E",
+    "description": "A2 Property Admin Panel",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

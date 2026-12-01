@@ -14,7 +14,12 @@ class AdminUser {
     this.role = 'ผู้ใช้ทั่วไป',
     this.status = 'ใช้งาน',
     required this.createdAt,
+    this.dbRole = '',
   });
+
+  /// role ในฐานข้อมูล (owner / admin / user) — ว่าง = ข้อมูลในเครื่อง
+  final String dbRole;
+  bool get isOwner => dbRole == 'owner';
 
   final String id;
   final String name;
@@ -41,6 +46,7 @@ class AdminUser {
     role: role ?? this.role,
     status: status ?? this.status,
     createdAt: createdAt,
+    dbRole: dbRole,
   );
 
   Map<String, dynamic> toJson() => {

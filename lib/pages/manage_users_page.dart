@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/admin_user.dart';
+import '../services/admin_auth.dart';
 import '../services/user_store.dart';
 import '../theme/app_colors.dart';
 import '../widgets/thai_date_picker.dart';
@@ -85,7 +86,12 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
       builder: (_) => _UserFormDialog(user: user, store: _store),
     );
     if (result == null || !mounted) return;
-    await _store.update(user, result);
+    try {
+      await _store.update(user, result);
+    } on UserSaveException catch (e) {
+      _toast(e.message);
+      return;
+    }
     _toast('บันทึกการแก้ไข "${result.name}" แล้ว');
   }
 
@@ -109,7 +115,12 @@ class _ManageUsersPageState extends State<ManageUsersPage> {
       ),
     );
     if (ok != true) return;
-    await _store.remove(u);
+    try {
+      await _store.remove(u);
+    } on UserSaveException catch (e) {
+      _toast(e.message);
+      return;
+    }
     if (mounted) _toast('ลบ "${u.name}" แล้ว');
   }
 
@@ -850,8 +861,14 @@ class _UserFormDialogState extends State<_UserFormDialog> {
   late final _name = TextEditingController(text: widget.user.name);
   late final _email = TextEditingController(text: widget.user.email);
   late final _phone = TextEditingController(text: widget.user.phone);
-  late String _role = widget.user.role;
   late String _status = widget.user.status;
+  late String _role = widget.user.role;
+
+  /// เปลี่ยนประเภทผู้ใช้ได้เฉพาะผู้ดูแลหลัก (และไม่ใช่บัญชีของตัวเอง)
+  bool get _canChangeRole {
+    final me = AdminAuth.instance.current;
+    return me != null && me.isOwner && me.id != widget.user.id;
+  }
 
   @override
   void dispose() {
@@ -867,7 +884,7 @@ class _UserFormDialogState extends State<_UserFormDialog> {
       name: _name.text.trim(),
       email: _email.text.trim(),
       phone: _phone.text.trim(),
-      role: _role,
+      role: _canChangeRole ? _role : widget.user.role,
       status: _status,
     );
     Navigator.pop(context, result);
@@ -963,13 +980,14 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                 TextFormField(
                   controller: _name,
                   textInputAction: TextInputAction.next,
-                  decoration: _deco('ชื่อ-สกุล *', Icons.person_outline),
-                  validator: (v) =>
-                      (v ?? '').trim().isEmpty ? 'กรุณากรอกชื่อ-สกุล' : null,
+                  // บัญชีที่สร้างใน Supabase อาจยังไม่มีชื่อ — ไม่บังคับ
+                  decoration: _deco('ชื่อ-สกุล', Icons.person_outline),
                 ),
                 const SizedBox(height: 14),
                 TextFormField(
                   controller: _email,
+                  // บัญชีจริง: อีเมลเปลี่ยนจากหน้านี้ไม่ได้ (เป็นอีเมลที่ใช้ล็อกอิน)
+                  readOnly: widget.store.isRemote,
                   textInputAction: TextInputAction.next,
                   keyboardType: TextInputType.emailAddress,
                   decoration: _deco('อีเมล *', Icons.mail_outline_rounded),
@@ -994,18 +1012,21 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                     FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')),
                     LengthLimitingTextInputFormatter(12),
                   ],
-                  decoration: _deco('เบอร์โทรศัพท์ *', Icons.phone_outlined),
+                  decoration: _deco('เบอร์โทรศัพท์', Icons.phone_outlined),
                   onFieldSubmitted: (_) => _submit(),
                   validator: (v) {
                     final digits = (v ?? '').replaceAll('-', '');
-                    if (digits.isEmpty) return 'กรุณากรอกเบอร์โทรศัพท์';
+                    if (digits.isEmpty) return null; // ไม่บังคับ
                     if (digits.length < 9) return 'เบอร์โทรศัพท์ไม่ครบ';
                     return null;
                   },
                 ),
                 const SizedBox(height: 18),
-                _choice('ประเภทผู้ใช้', kUserRoles, _role, (v) => _role = v),
-                const SizedBox(height: 14),
+                // ประเภทผู้ใช้: เห็นเฉพาะผู้ดูแลหลัก (แอดมินธรรมดาไม่เห็น)
+                if (_canChangeRole) ...[
+                  _choice('ประเภทผู้ใช้', kUserRoles, _role, (v) => _role = v),
+                  const SizedBox(height: 14),
+                ],
                 _choice('สถานะ', kUserStatuses, _status, (v) => _status = v),
                 const SizedBox(height: 24),
                 Row(

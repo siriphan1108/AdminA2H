@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart' as sb;
 
 import '../models/project.dart';
+import 'analytics_store.dart';
+import 'like_stats.dart';
 import 'project_store.dart';
 import 'supabase_backend.dart' show kSupabaseUrl;
 
@@ -52,7 +55,8 @@ Map<String, dynamic> projectToRow(NewProject p) {
     'commission_base': text(p.commissionBase),
     'commission_terms': text(p.commissionTerms),
     'sale_status': p.status,
-    'visibility': 'published', // โชว์ในแอปทันที
+    'visibility': p.visibility,
+    'publish_at': p.isScheduled ? p.publishAt?.toUtc().toIso8601String() : null,
     'sale_start': date(p.saleStart),
     'promo_end': date(p.promoEnd),
     'contact_name': p.contactName,
@@ -107,7 +111,11 @@ NewProject projectFromRow(Map<String, dynamic> r, List<Uint8List> images) {
       contactPhone: r['contact_phone'] as String? ?? '',
       contactEmail: r['contact_email'] as String? ?? '',
     )
-    ..id = r['id'] as String?;
+    ..id = r['id'] as String?
+    ..visibility = r['visibility'] as String? ?? 'published'
+    ..publishAt = r['publish_at'] == null
+        ? null
+        : DateTime.tryParse(r['publish_at'] as String)?.toLocal();
 }
 
 /// เดาชนิดไฟล์รูปจาก bytes แรก ๆ
@@ -149,10 +157,16 @@ class SupabaseProjectBackend implements ProjectBackend {
     ]);
   }
 
+  /// รูปที่โหลดแล้ว (key = storage_path ไม่ซ้ำ) — โหลดใหม่เฉพาะรูปใหม่
+  static final Map<String, Uint8List> _imageCache = {};
+
   Future<Uint8List?> _download(String path) async {
+    final cached = _imageCache[path];
+    if (cached != null) return cached;
     try {
       final res = await http.get(Uri.parse(publicImageUrl(path)));
-      return res.statusCode == 200 ? res.bodyBytes : null;
+      if (res.statusCode != 200) return null;
+      return _imageCache[path] = res.bodyBytes;
     } catch (_) {
       return null;
     }
@@ -180,6 +194,20 @@ class SupabaseProjectBackend implements ProjectBackend {
     await _c.from('projects').update(projectToRow(p)).eq('id', id);
     await _deleteChildren(id);
     await _saveChildren(p);
+  }
+
+  @override
+  Future<void> setStatus(NewProject p, String status, String visibility) async {
+    final id = p.id;
+    if (id == null) return;
+    await _c
+        .from('projects')
+        .update({
+          'sale_status': status,
+          'visibility': visibility,
+          if (visibility != 'scheduled') 'publish_at': null,
+        })
+        .eq('id', id);
   }
 
   @override
@@ -227,4 +255,113 @@ class SupabaseProjectBackend implements ProjectBackend {
     await _c.from('project_images').delete().eq('project_id', id);
     await _c.from('project_units').delete().eq('project_id', id);
   }
+}
+
+sb.RealtimeChannel? _channel;
+
+/// ฟังการเปลี่ยนแปลงโครงการแบบเรียลไทม์ (แอดมินคนอื่นแก้ / แก้จาก Supabase)
+/// เรียก [onChange] หลังเงียบไป 1 วินาที (หลายตารางเปลี่ยนพร้อมกันจะโหลดครั้งเดียว)
+void listenProjectChanges(void Function() onChange) {
+  if (_channel != null) return;
+  Timer? debounce;
+  void changed(sb.PostgresChangePayload _) {
+    debounce?.cancel();
+    debounce = Timer(const Duration(seconds: 1), onChange);
+  }
+
+  var channel = sb.Supabase.instance.client.channel('admin-projects');
+  for (final table in ['projects', 'project_units', 'project_images']) {
+    channel = channel.onPostgresChanges(
+      event: sb.PostgresChangeEvent.all,
+      schema: 'public',
+      table: table,
+      callback: changed,
+    );
+  }
+  _channel = channel.subscribe();
+}
+
+/// นับการกดใจ ❤ จากแอป (ตาราง favorites) ต่อโครงการ → LikeStats
+Future<void> loadLikeStats() async {
+  try {
+    final rows = await sb.Supabase.instance.client
+        .from('favorites')
+        .select(); // ทุกคอลัมน์: ถ้ามี created_at จะใช้แจ้งเตือนในกระดิ่งด้วย
+    final counts = <String, int>{};
+    final recent = <({String projectId, DateTime at})>[];
+    for (final r in rows) {
+      final id = r['project_id'] as String;
+      counts[id] = (counts[id] ?? 0) + 1;
+      final at = DateTime.tryParse(r['created_at'] as String? ?? '');
+      if (at != null) recent.add((projectId: id, at: at.toLocal()));
+    }
+    LikeStats.instance.setAll(counts, recent: recent);
+  } catch (e) {
+    // ignore: avoid_print
+    print('โหลดยอดกดใจไม่สำเร็จ: $e');
+  }
+}
+
+sb.RealtimeChannel? _likesChannel;
+
+/// ลูกค้ากด/เลิกกดใจในแอป → รายงานความสนใจอัปเดตเอง
+void listenLikeChanges(void Function() onChange) {
+  if (_likesChannel != null) return;
+  Timer? debounce;
+  _likesChannel = sb.Supabase.instance.client
+      .channel('admin-favorites')
+      .onPostgresChanges(
+        event: sb.PostgresChangeEvent.all,
+        schema: 'public',
+        table: 'favorites',
+        callback: (_) {
+          debounce?.cancel();
+          debounce = Timer(const Duration(seconds: 1), onChange);
+        },
+      )
+      .subscribe();
+}
+
+/// ยอดเข้าชม/ค้นหารายวันจากแอป (ฟังก์ชัน app_event_daily ใน 006_app_events.sql)
+Future<List<DayStat>> fetchDailyStats(DateTime from, DateTime to) async {
+  String d(DateTime x) =>
+      '${x.year}-${x.month.toString().padLeft(2, '0')}-${x.day.toString().padLeft(2, '0')}';
+  try {
+    final rows = await sb.Supabase.instance.client.rpc(
+      'app_event_daily',
+      params: {'p_from': d(from), 'p_to': d(to)},
+    );
+    return [
+      for (final r in rows as List)
+        DayStat(
+          DateTime.parse(r['day'] as String),
+          (r['views'] as num).toInt(),
+          (r['searches'] as num).toInt(),
+        ),
+    ];
+  } catch (e) {
+    // ignore: avoid_print
+    print('โหลดสถิติไม่สำเร็จ (รัน 006_app_events.sql แล้วหรือยัง?): $e');
+    return const [];
+  }
+}
+
+sb.RealtimeChannel? _eventsChannel;
+
+/// มีคนเข้าชม/ค้นหาในแอป → กราฟอัปเดตเอง (หน่วง 2 วินาที รวมหลายครั้งเป็นครั้งเดียว)
+void listenAppEvents(void Function() onChange) {
+  if (_eventsChannel != null) return;
+  Timer? debounce;
+  _eventsChannel = sb.Supabase.instance.client
+      .channel('admin-app-events')
+      .onPostgresChanges(
+        event: sb.PostgresChangeEvent.insert,
+        schema: 'public',
+        table: 'app_events',
+        callback: (_) {
+          debounce?.cancel();
+          debounce = Timer(const Duration(seconds: 2), onChange);
+        },
+      )
+      .subscribe();
 }

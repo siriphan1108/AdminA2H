@@ -4,15 +4,18 @@ import 'package:flutter/material.dart';
 
 import '../models/project.dart';
 import '../services/admin_auth.dart';
+import '../services/admin_notifications.dart';
 import '../services/project_store.dart';
 import '../services/settings_store.dart';
 import '../services/user_store.dart';
 import '../theme/app_colors.dart';
+import '../utils/leave_warning.dart';
 import '../widgets/admin_sidebar.dart';
 import '../widgets/dashboard_header.dart';
+import '../widgets/notice_toast.dart';
 import '../widgets/panel.dart';
 import '../widgets/stat_card.dart';
-import '../widgets/usage_line_chart.dart';
+import '../widgets/analytics_builder.dart';
 import 'add_project_page.dart';
 import 'login_page.dart';
 import 'manage_projects_page.dart';
@@ -42,6 +45,15 @@ class _DashboardPageState extends State<DashboardPage> {
 
   final _auth = AdminAuth.instance;
   Timer? _idle;
+  // รู้ว่าฟอร์มเพิ่ม/แก้ไขโครงการมีข้อมูลค้างที่ยังไม่บันทึกไหม
+  final _addGuard = UnsavedChangesGuard();
+
+  bool get _hasUnsaved => _selected == _addIndex && _addGuard.hasChanges;
+
+  // แจ้งเตือนเด้ง: เฉพาะเรื่องที่เกิดหลังเปิดหน้านี้ (เรื่องเก่าดูในกระดิ่ง)
+  final _notices = AdminNotifications.instance;
+  final _openedAt = DateTime.now().subtract(const Duration(minutes: 1));
+  final _popped = <String>{};
 
   /// ชื่อที่แสดงของแอดมินที่เข้าสู่ระบบอยู่
   String get _username => _auth.name ?? widget.username;
@@ -52,13 +64,30 @@ class _DashboardPageState extends State<DashboardPage> {
     _auth.addListener(_onAuth);
     // โหลดโครงการล่าสุดจากเซิร์ฟเวอร์ (แอดมินเห็นทุกโครงการ รวมที่ซ่อนอยู่)
     ProjectStore.instance.reload();
+    UserStore.instance.reload(); // รายชื่อผู้ใช้ล่าสุด (แอดมินเห็นทุกบัญชี)
     SettingsStore.instance.load().then((_) => _resetIdle());
+    setLeaveWarning(() => mounted && _hasUnsaved); // ปิดแท็บ/รีเฟรชเบราว์เซอร์
+    _notices.load();
+    _notices.addListener(_popNewNotices);
+  }
+
+  void _popNewNotices() {
+    if (!mounted || _auth.current == null) return;
+    for (final n in _notices.items.reversed) {
+      if (n.kind == AdminNoticeKind.promoEnd) continue; // ไม่ใช่เหตุการณ์ใหม่
+      if (!n.at.isAfter(_openedAt) || !_notices.isUnread(n)) continue;
+      // like: key มีจำนวนต่อท้าย → กดเพิ่มแต่ละครั้งเด้งใหม่
+      if (!_popped.add(n.key)) continue;
+      NoticeToasts.show(context, n);
+    }
   }
 
   @override
   void dispose() {
     _idle?.cancel();
     _auth.removeListener(_onAuth);
+    _notices.removeListener(_popNewNotices);
+    setLeaveWarning(null);
     super.dispose();
   }
 
@@ -74,18 +103,58 @@ class _DashboardPageState extends State<DashboardPage> {
     _idle = Timer(Duration(minutes: minutes), () => _logout(idle: true));
   }
 
-  void _select(int index) {
+  /// กำลังกรอกฟอร์มค้างไว้: ถามก่อนออกจากหน้า (true = ออกได้)
+  Future<bool> _confirmLeave() async {
+    if (!_hasUnsaved) return true;
+    final editing = _editing != null;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        icon: Icon(
+          Icons.warning_amber_rounded,
+          color: Colors.orange.shade700,
+          size: 40,
+        ),
+        title: Text(
+          editing ? 'ยังไม่ได้บันทึกการแก้ไข' : 'ยังกรอกข้อมูลโครงการไม่เสร็จ',
+        ),
+        content: Text(
+          editing
+              ? 'ถ้าออกจากหน้านี้ ข้อมูลที่แก้ไขไว้จะหายไป\nต้องการออกจากหน้านี้หรือไม่?'
+              : 'ถ้าออกจากหน้านี้ ข้อมูลที่กรอกไว้จะหายไป\nต้องการออกจากหน้านี้หรือไม่?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('กรอกต่อ'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade600),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('ออกโดยไม่บันทึก'),
+          ),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _select(int index) async {
+    // ปิดเมนูด้านข้าง (จอเล็ก) ก่อน แล้วค่อยถาม
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      Navigator.of(context).pop();
+    }
+    if (!await _confirmLeave() || !mounted) return;
     setState(() {
       _selected = index;
       _editing = null;
       _addFormVersion++;
     });
-    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
-      Navigator.of(context).pop();
-    }
   }
 
   Future<void> _logout({bool idle = false}) async {
+    // ออกอัตโนมัติ (ไม่ได้ใช้งานนาน) ไม่ต้องถาม เพื่อความปลอดภัย
+    if (!idle && (!await _confirmLeave() || !mounted)) return;
     _idle?.cancel();
     final nav = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
@@ -109,11 +178,14 @@ class _DashboardPageState extends State<DashboardPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 1100;
-        final sidebar = AdminSidebar(
-          // ระหว่างแก้ไขโครงการ ให้เมนู "จัดการโครงการ" ยังติดไฮไลต์
-          selected: _editing != null ? _manageIndex : _selected,
-          onSelect: _select,
-          onLogout: _logout,
+        // กด Enter/Tab ในฟอร์ม ห้ามโฟกัสวิ่งไปที่เมนู (กดเมนูด้วยเมาส์ได้ตามปกติ)
+        final sidebar = ExcludeFocusTraversal(
+          child: AdminSidebar(
+            // ระหว่างแก้ไขโครงการ ให้เมนู "จัดการโครงการ" ยังติดไฮไลต์
+            selected: _editing != null ? _manageIndex : _selected,
+            onSelect: _select,
+            onLogout: _logout,
+          ),
         );
         final onMenu = wide
             ? null
@@ -144,6 +216,7 @@ class _DashboardPageState extends State<DashboardPage> {
                       _addIndex => AddProjectPage(
                         // เปลี่ยน key = ฟอร์มใหม่ (หลังบันทึก/ล้างฟอร์ม/เริ่มแก้ไข)
                         key: ValueKey(_addFormVersion),
+                        guard: _addGuard,
                         editing: _editing,
                         username: _username,
                         onMenu: onMenu,
@@ -203,12 +276,6 @@ class _DashboardPageState extends State<DashboardPage> {
 // Dashboard home
 // ---------------------------------------------------------------------------
 
-// Chart data is empty until it comes from the backend. Fill these in
-// (one x-label per value) and the lines will be drawn automatically.
-const _chartDays = <String>[];
-const _visits = <double>[];
-const _searches = <double>[];
-
 class _DashboardHome extends StatelessWidget {
   const _DashboardHome({
     required this.username,
@@ -231,7 +298,6 @@ class _DashboardHome extends StatelessWidget {
           username: username,
           onMenu: onMenu,
           onLogout: onLogout,
-          notificationCount: 3,
         ),
         const SizedBox(height: 16),
         const _StatGrid(),
@@ -348,6 +414,21 @@ class _CardTitle extends StatelessWidget {
   }
 }
 
+/// การเข้าชม/ค้นหาในแอป 7 วันล่าสุด (อัปเดตเองเมื่อมีคนใช้งาน)
+class _Last7Days extends StatelessWidget {
+  const _Last7Days();
+
+  @override
+  Widget build(BuildContext context) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    return AnalyticsBuilder(
+      from: today.subtract(const Duration(days: 6)),
+      to: today,
+      builder: (context, stats) => analyticsChart(stats),
+    );
+  }
+}
+
 class _UsageCard extends StatelessWidget {
   const _UsageCard();
 
@@ -365,22 +446,7 @@ class _UsageCard extends StatelessWidget {
           ),
           Divider(height: 1, color: Color(0xFFE3EAF6)),
           SizedBox(height: 16),
-          UsageLineChart(
-            xLabels: _chartDays,
-            series: [
-              ChartSeries(
-                label: 'การเข้าชม',
-                values: _visits,
-                color: AppColors.blue,
-                primary: true,
-              ),
-              ChartSeries(
-                label: 'การค้นหา',
-                values: _searches,
-                color: Color(0xFF9DBDF2),
-              ),
-            ],
-          ),
+          _Last7Days(),
         ],
       ),
     );

@@ -53,13 +53,35 @@ class _FakeRemote implements ProjectBackend {
 
   @override
   Future<void> delete(NewProject p) async => rows.remove(p.id);
+
+  @override
+  Future<void> setStatus(NewProject p, String status, String visibility) async {
+    if (fail) throw Exception('network down');
+  }
 }
 
 void main() {
+  test('scheduled project sends publish_at, others clear it', () {
+    final when = DateTime.utc(2027, 1, 2, 3, 4);
+    final p = _p()
+      ..visibility = 'scheduled'
+      ..publishAt = when;
+    expect(projectToRow(p)['visibility'], 'scheduled');
+    expect(projectToRow(p)['publish_at'], when.toIso8601String());
+    p.visibility = 'draft';
+    expect(projectToRow(p)['publish_at'], isNull);
+  });
+
   test('project ↔ database row mapping keeps the important fields', () {
     final row = projectToRow(_p());
     expect(row['sale_status'], 'เปิดขาย');
     expect(row['visibility'], 'published');
+    final draft = _p()..visibility = 'draft';
+    expect(projectToRow(draft)['visibility'], 'draft'); // แก้ไขแล้วไม่หลุดเป็น published
+    expect(
+      projectFromRow({...projectToRow(draft), 'id': 'x'}, const []).isPublished,
+      isFalse,
+    );
     expect(row['sale_start'], '2026-12-01');
     expect(row['sub_district'], 'สามเสนใน');
     expect(row.containsKey('status'), isFalse); // คอลัมน์ชื่อ sale_status

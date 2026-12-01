@@ -8,7 +8,7 @@ import '../services/project_store.dart';
 import '../theme/app_colors.dart';
 import '../widgets/dashboard_header.dart';
 import '../widgets/panel.dart';
-import '../widgets/usage_line_chart.dart';
+import '../widgets/analytics_builder.dart';
 
 /// หน้ารายงานและสถิติ: ภาพรวม / ยอดเข้าชม / ความสนใจ
 class ReportsPage extends StatefulWidget {
@@ -37,11 +37,6 @@ enum _Tab {
 }
 
 const _periods = ['เดือนนี้', '7 วันล่าสุด', '30 วันล่าสุด', 'ปีนี้'];
-
-// TODO: ยอดเข้าชมจริงต้องมาจาก backend (ตอนนี้ยังไม่มี จึงว่างไว้)
-// ใส่ป้ายแกน X หนึ่งอันต่อหนึ่งค่า แล้วกราฟจะวาดให้เอง
-const _visitLabels = <String>[];
-const _visitValues = <double>[];
 
 /// สีของแต่ละประเภททรัพย์ (เรียงตาม kProjectTypes)
 const _typeColors = [
@@ -77,7 +72,6 @@ class _ReportsPageState extends State<ReportsPage> {
           username: widget.username,
           onMenu: widget.onMenu,
           onLogout: widget.onLogout,
-          notificationCount: 3,
         ),
         const SizedBox(height: 16),
         _tabs(),
@@ -88,7 +82,11 @@ class _ReportsPageState extends State<ReportsPage> {
           listenable: Listenable.merge([_store, LikeStats.instance]),
           builder: (context, _) => switch (_tab) {
             _Tab.overview => _overview(),
-            _Tab.visits => _VisitsCard(period: _shownPeriod, chartHeight: 340),
+            _Tab.visits => _VisitsCard(
+              period: _shownPeriod,
+              chartHeight: 340,
+              showSearches: true,
+            ),
             _Tab.interest => _InterestView(projects: _store.projects),
           },
         ),
@@ -301,77 +299,112 @@ String _comma(num n) => n.round().toString().replaceAllMapped(
 
 /// การ์ดยอดเข้าชมเว็บไซต์
 class _VisitsCard extends StatelessWidget {
-  const _VisitsCard({required this.period, this.chartHeight = 230});
+  const _VisitsCard({
+    required this.period,
+    this.chartHeight = 230,
+    this.showSearches = false,
+  });
 
   final String period;
   final double chartHeight;
+  final bool showSearches;
+
+  /// ช่วงวันที่ของตัวเลือก (และรวมรายเดือนไหม)
+  static (DateTime, DateTime, bool) rangeOf(String period) {
+    final today = DateUtils.dateOnly(DateTime.now());
+    return switch (period) {
+      '7 วันล่าสุด' => (today.subtract(const Duration(days: 6)), today, false),
+      '30 วันล่าสุด' => (today.subtract(const Duration(days: 29)), today, false),
+      'ปีนี้' => (DateTime(today.year), today, true),
+      _ => (DateTime(today.year, today.month), today, false), // เดือนนี้
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
-    final total = _visitValues.fold<double>(0, (a, b) => a + b);
-    return Panel(
-      padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    final (from, to, monthly) = rangeOf(period);
+    return AnalyticsBuilder(
+      from: from,
+      to: to,
+      monthly: monthly,
+      builder: (context, stats) {
+        final views = stats.fold<int>(0, (a, s) => a + s.views);
+        final searches = stats.fold<int>(0, (a, s) => a + s.searches);
+        return Panel(
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Flexible(
-                child: Text(
-                  'ยอดเข้าชมเว็บไซต์',
-                  style: TextStyle(
-                    color: AppColors.navy,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
+              Row(
+                children: [
+                  const Flexible(
+                    child: Text(
+                      'ยอดเข้าชมโครงการ',
+                      style: TextStyle(
+                        color: AppColors.navy,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 10),
+                  Text(
+                    period,
+                    style: const TextStyle(color: AppColors.hint, fontSize: 13),
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              Text(
-                period,
-                style: const TextStyle(color: AppColors.hint, fontSize: 13),
+              const SizedBox(height: 4),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.end,
+                spacing: 24,
+                children: [
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: _comma(views),
+                          style: const TextStyle(
+                            fontSize: 38,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const TextSpan(
+                          text: '  ครั้ง',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    style: const TextStyle(color: AppColors.navy),
+                  ),
+                  if (showSearches)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        'ค้นหา ${_comma(searches)} ครั้ง',
+                        style: const TextStyle(
+                          color: AppColors.hint,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              analyticsChart(
+                stats,
+                monthly: monthly,
+                showSearches: showSearches,
+                height: chartHeight,
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: _comma(total),
-                  style: const TextStyle(
-                    fontSize: 38,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const TextSpan(
-                  text: '  ครั้ง',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-            style: const TextStyle(color: AppColors.navy),
-          ),
-          const SizedBox(height: 8),
-          UsageLineChart(
-            xLabels: _visitLabels,
-            height: chartHeight,
-            maxY: math.max(
-              1000,
-              (total == 0 ? 0 : _visitValues.reduce(math.max)) * 1.2,
-            ),
-            stepY: 500,
-            series: const [
-              ChartSeries(
-                label: 'การเข้าชม',
-                values: _visitValues,
-                color: AppColors.blue,
-                primary: true,
-              ),
-            ],
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -591,7 +624,7 @@ class _InterestView extends StatelessWidget {
                 Expanded(
                   child: Text(
                     'ความสนใจนับจากการกดใจ ❤ ในแอป HomeConnect — '
-                    'ตอนนี้แอปยังเก็บการกดใจไว้ในเครื่องผู้ใช้ จะแสดงยอดจริงเมื่อเชื่อมเซิร์ฟเวอร์แล้ว',
+                    'ยังไม่มีการกดใจ (นับเฉพาะลูกค้าที่เข้าสู่ระบบในแอปแล้วกดหัวใจ)',
                     style: TextStyle(color: Color(0xFF8A5300), fontSize: 14),
                   ),
                 ),

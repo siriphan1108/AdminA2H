@@ -1,15 +1,8 @@
-import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import '../models/admin_user.dart';
 import '../models/project.dart';
 import 'xlsx_writer.dart';
-
-/// ขนาดรูปย่อในชีต (พิกเซล)
-const _thumbW = 150;
-const _thumbH = 96;
-const _maxImageColumns = 10;
 
 String _two(int n) => n.toString().padLeft(2, '0');
 
@@ -20,48 +13,14 @@ String _date(DateTime? d) =>
 String _dateTime(DateTime d) =>
     '${_date(d)} ${_two(d.hour)}:${_two(d.minute)} น.';
 
-/// ย่อรูปให้พอดีกรอบ (เก็บเป็น PNG ความละเอียด 2 เท่าเพื่อให้คมตอนซูม)
-Future<XlsxImage?> makeThumbnail(Uint8List bytes) async {
-  try {
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final desc = await ui.ImageDescriptor.encoded(buffer);
-    final scale = math.min(
-      1.0,
-      math.min(_thumbW / desc.width, _thumbH / desc.height),
-    );
-    final w = math.max(1, (desc.width * scale).round());
-    final h = math.max(1, (desc.height * scale).round());
-    final codec = await desc.instantiateCodec(
-      targetWidth: math.min(desc.width, w * 2),
-      targetHeight: math.min(desc.height, h * 2),
-    );
-    final frame = await codec.getNextFrame();
-    final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
-    frame.image.dispose();
-    codec.dispose();
-    desc.dispose();
-    buffer.dispose();
-    if (data == null) return null;
-    return XlsxImage(data.buffer.asUint8List(), w, h);
-  } catch (_) {
-    return null; // ไฟล์รูปเสีย — ข้ามไป
-  }
-}
-
-/// สร้างไฟล์ Excel สำรองข้อมูล: ชีตโครงการ (มีรูป) / ยูนิต / ผู้ใช้งาน
-///
-/// [thumbnail] เปลี่ยนได้ตอนเทสต์ (ในเทสต์ถอดรหัสรูปจริงไม่ได้)
+/// สร้างไฟล์ Excel สำรองข้อมูล: ชีตโครงการ / ยูนิต / ผู้ใช้งาน
+/// (ไม่ใส่รูป: Google Sheets มองไม่เห็นรูปที่ฝังในไฟล์ — มีคอลัมน์จำนวนรูปแทน)
 Future<Uint8List> buildBackupXlsx({
   required List<NewProject> projects,
   required List<AdminUser> users,
-  Future<XlsxImage?> Function(Uint8List) thumbnail = makeThumbnail,
 }) async {
   // เรียงเก่า → ใหม่ แบบคำตอบใน Google Forms
   final ordered = projects.reversed.toList();
-  final imageCols = math.min(
-    _maxImageColumns,
-    ordered.fold<int>(0, (m, p) => math.max(m, p.imageBytes.length)),
-  );
 
   String money(double? v) => v == null ? '' : v.toString();
   Object? num(double? v) => v;
@@ -69,16 +28,9 @@ Future<Uint8List> buildBackupXlsx({
   final projectRows = <List<Object?>>[];
   for (var i = 0; i < ordered.length; i++) {
     final p = ordered[i];
-    final thumbs = <Object?>[];
-    for (var k = 0; k < imageCols; k++) {
-      thumbs.add(
-        k < p.imageBytes.length ? await thumbnail(p.imageBytes[k]) : null,
-      );
-    }
     projectRows.add([
       i + 1,
       p.name,
-      ...thumbs,
       p.type,
       p.developer,
       p.status,
@@ -123,7 +75,6 @@ Future<Uint8List> buildBackupXlsx({
   final projectHeaders = [
     'ลำดับ',
     'ชื่อโครงการ',
-    for (var k = 0; k < imageCols; k++) 'รูปที่ ${k + 1}',
     'ประเภท',
     'บริษัทผู้พัฒนา',
     'สถานะ',
@@ -195,14 +146,11 @@ Future<Uint8List> buildBackupXlsx({
       name: 'โครงการ',
       headers: projectHeaders,
       rows: projectRows,
-      // กว้างพอสำหรับรูปย่อ 150px
       columnWidths: {
         0: 7,
         1: 28,
-        for (var k = 0; k < imageCols; k++) 2 + k: 22,
-        2 + imageCols + 8: 36, // ที่อยู่
+        10: 36, // ที่อยู่
       },
-      rowHeight: imageCols > 0 ? (_thumbH + 8) * 0.75 : null,
     ),
     XlsxSheet(
       name: 'ยูนิต',

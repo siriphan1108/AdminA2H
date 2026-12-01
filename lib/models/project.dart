@@ -119,6 +119,16 @@ class NewProject {
   /// ที่เก็บข้อมูลเป็นคนตั้งค่าให้หลังบันทึก
   String? id;
 
+  /// 'published' = แสดงในแอป, 'draft' = ฉบับร่าง (แอดมินเห็นคนเดียว),
+  /// 'scheduled' = ตั้งเวลาโพสต์ (ขึ้นในแอปเองเมื่อถึง [publishAt])
+  String visibility = 'published';
+
+  /// เวลาที่จะโพสต์ขึ้นแอป (ใช้เมื่อ [visibility] = 'scheduled')
+  DateTime? publishAt;
+
+  bool get isPublished => visibility == 'published';
+  bool get isScheduled => visibility == 'scheduled';
+
   final String name;
   final String type;
   final String developer;
@@ -155,7 +165,8 @@ class NewProject {
   final String commissionTerms;
   final DateTime? saleStart;
   final DateTime? promoEnd;
-  final String status;
+  /// สถานะการขาย (เปลี่ยนได้จากป้ายสถานะในหน้าจัดการโครงการ)
+  String status;
 
   final String contactName;
   final String contactPhone;

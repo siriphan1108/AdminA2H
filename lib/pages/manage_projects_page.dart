@@ -140,7 +140,6 @@ class _ManageProjectsPageState extends State<ManageProjectsPage> {
             username: widget.username,
             onMenu: widget.onMenu,
             onLogout: widget.onLogout,
-            notificationCount: 3,
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -501,6 +500,19 @@ class _ManageProjectsPageState extends State<ManageProjectsPage> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
+                        if (!p.isPublished)
+                          Text(
+                            p.isScheduled && p.publishAt != null
+                                ? 'ตั้งเวลาโพสต์ ${_fmtSchedule(p.publishAt!)}'
+                                : 'ฉบับร่าง · ไม่แสดงในแอป',
+                            style: TextStyle(
+                              color: p.isScheduled
+                                  ? const Color(0xFF6B46C1)
+                                  : const Color(0xFFB86E00),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         Text(
                           compact ? _location(p) : p.type,
                           maxLines: 1,
@@ -521,7 +533,7 @@ class _ManageProjectsPageState extends State<ManageProjectsPage> {
                         fontSize: 14,
                       ),
                     ),
-                    status: Center(child: StatusChip(p.status)),
+                    status: Center(child: StatusMenu(project: p)),
                     actions: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -696,6 +708,165 @@ class _Thumb extends StatelessWidget {
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
               ),
+      ),
+    );
+  }
+}
+
+/// เช่น 01/05/2569 09:30 น.
+String _fmtSchedule(DateTime d) =>
+    '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year + 543} '
+    '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')} น.';
+
+/// ป้ายสถานะที่กดได้: เปลี่ยนสถานะการขาย หรือ เผยแพร่ในแอป ↔ ฉบับร่าง
+class StatusMenu extends StatefulWidget {
+  const StatusMenu({super.key, required this.project});
+  final NewProject project;
+
+  @override
+  State<StatusMenu> createState() => _StatusMenuState();
+}
+
+class _StatusMenuState extends State<StatusMenu> {
+  bool _busy = false;
+
+  Future<void> _apply(String value) async {
+    final p = widget.project;
+    final publish = value == '#publish';
+    final hide = value == '#hide';
+    if (!publish && !hide && value == p.status) return;
+    final messenger = ScaffoldMessenger.of(context);
+    void snack(String msg, {bool error = false}) => messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(msg),
+          behavior: SnackBarBehavior.floating,
+          width: 460,
+          backgroundColor: error ? const Color(0xFFC62828) : AppColors.navy,
+        ),
+      );
+    setState(() => _busy = true);
+    try {
+      final warning = await ProjectStore.instance.setStatus(
+        p,
+        status: publish || hide ? null : value,
+        visibility: publish
+            ? 'published'
+            : hide
+            ? 'draft'
+            : null,
+      );
+      snack(
+        warning ??
+            (publish
+                ? 'เผยแพร่ "${p.name}" ในแอปแล้ว'
+                : hide
+                ? 'ซ่อน "${p.name}" จากแอปแล้ว (เก็บเป็นฉบับร่าง)'
+                : 'เปลี่ยนสถานะ "${p.name}" เป็น "$value" แล้ว'),
+      );
+    } on ProjectSaveException catch (e) {
+      snack('เปลี่ยนสถานะไม่สำเร็จ: ${e.message}', error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.project;
+    final (_, fg) = StatusChip.colorsOf(p.status);
+    return PopupMenuButton<String>(
+      tooltip: 'เปลี่ยนสถานะ',
+      enabled: !_busy,
+      onSelected: _apply,
+      position: PopupMenuPosition.under,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      color: Colors.white,
+      itemBuilder: (context) => [
+        const PopupMenuItem<String>(
+          enabled: false,
+          height: 32,
+          child: Text(
+            'สถานะการขาย',
+            style: TextStyle(
+              color: AppColors.hint,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        for (final s in kProjectStatuses)
+          PopupMenuItem<String>(
+            value: s,
+            child: Row(
+              children: [
+                Icon(
+                  s == p.status
+                      ? Icons.check_circle_rounded
+                      : Icons.circle_outlined,
+                  size: 18,
+                  color: StatusChip.colorsOf(s).$2,
+                ),
+                const SizedBox(width: 10),
+                Text(s),
+              ],
+            ),
+          ),
+        const PopupMenuDivider(),
+        if (p.isScheduled)
+          const PopupMenuItem<String>(
+            value: '#hide',
+            child: Row(
+              children: [
+                Icon(
+                  Icons.edit_note_rounded,
+                  size: 18,
+                  color: Color(0xFFB86E00),
+                ),
+                SizedBox(width: 10),
+                Text('ยกเลิกตั้งเวลา (เก็บเป็นฉบับร่าง)'),
+              ],
+            ),
+          ),
+        PopupMenuItem<String>(
+          value: p.isPublished ? '#hide' : '#publish',
+          child: Row(
+            children: [
+              Icon(
+                p.isPublished
+                    ? Icons.visibility_off_outlined
+                    : Icons.public_rounded,
+                size: 18,
+                color: p.isPublished
+                    ? const Color(0xFFB86E00)
+                    : const Color(0xFF1E8E4E),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                p.isPublished
+                    ? 'ซ่อนจากแอป (เก็บเป็นฉบับร่าง)'
+                    : p.isScheduled
+                    ? 'เผยแพร่เลยตอนนี้ (ไม่ต้องรอเวลา)'
+                    : 'เผยแพร่ในแอป (ลูกค้าเห็น)',
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: StatusChip(p.status)),
+          const SizedBox(width: 2),
+          _busy
+              ? SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: fg),
+                )
+              : Icon(Icons.arrow_drop_down_rounded, color: fg),
+        ],
       ),
     );
   }

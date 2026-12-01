@@ -169,7 +169,8 @@ class _LineChartPainter extends CustomPainter {
     double yAt(double v) =>
         chart.bottom - (v.clamp(0, maxY) / maxY) * chart.height;
 
-    // X labels + faint vertical guides.
+    // X labels + faint vertical guides (ข้อมูลยาว: แสดงป้ายไม่เกิน ~8 อัน)
+    final every = (n / 8).ceil().clamp(1, n);
     for (var i = 0; i < n; i++) {
       final x = xAt(i);
       canvas.drawLine(
@@ -177,6 +178,7 @@ class _LineChartPainter extends CustomPainter {
         Offset(x, chart.bottom),
         grid..color = const Color(0xFFF0F4FB),
       );
+      if (i % every != 0 && i != n - 1) continue;
       final tp = _text(xLabels[i]);
       tp.paint(canvas, Offset(x - tp.width / 2, chart.bottom + 10));
     }

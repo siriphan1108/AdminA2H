@@ -6,8 +6,13 @@
 -- ---------------------------------------------------------------------
 -- 1) สิทธิ์: user (ลูกค้า) / admin (แอดมิน) / owner (ผู้ดูแลหลัก)
 -- ---------------------------------------------------------------------
+-- ตารางเดิมมี check constraint ที่ไม่มี 'owner' → สร้างใหม่ให้รองรับ 3 ค่า
+alter table public.profiles drop constraint if exists profiles_role_check;
+update public.profiles set role = 'user'
+ where role is null or role not in ('user', 'admin', 'owner');
+alter table public.profiles add constraint profiles_role_check
+  check (role in ('user', 'admin', 'owner'));
 alter table public.profiles alter column role set default 'user';
-update public.profiles set role = 'user' where role is null;
 
 -- เก็บอีเมลไว้ใน profiles ด้วย (แอดมินต้องเห็นอีเมลผู้ใช้ / เพิ่มแอดมินด้วยอีเมล)
 alter table public.profiles add column if not exists email text;

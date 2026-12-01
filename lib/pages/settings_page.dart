@@ -109,7 +109,6 @@ class _SettingsPageState extends State<SettingsPage> {
           username: widget.username,
           onMenu: widget.onMenu,
           onLogout: widget.onLogout,
-          notificationCount: 3,
         ),
         const SizedBox(height: 16),
         LayoutBuilder(
@@ -997,11 +996,6 @@ class _AdminsTabState extends State<_AdminsTab> {
                                         a.isOwner ? kRoleAdmin : kRoleOwner,
                                       ),
                                     );
-                                  case 'reset':
-                                    await _run(
-                                      () => _auth.sendPasswordReset(a.email),
-                                      done: 'ส่งอีเมลตั้งรหัสผ่านใหม่ไปที่ ${a.email} แล้ว',
-                                    );
                                   case 'remove':
                                     if (await _confirm(
                                       'ถอดสิทธิ์ผู้ดูแลระบบ?',
@@ -1022,10 +1016,6 @@ class _AdminsTabState extends State<_AdminsTab> {
                                         ? 'เปลี่ยนเป็นแอดมิน'
                                         : 'เปลี่ยนเป็นผู้ดูแลหลัก',
                                   ),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'reset',
-                                  child: Text('ส่งอีเมลตั้งรหัสผ่านใหม่'),
                                 ),
                                 const PopupMenuItem(
                                   value: 'remove',
@@ -1536,7 +1526,7 @@ class _DataDialogState extends State<_DataDialog> {
           _action(
             _exporting ? Icons.hourglass_top_rounded : Icons.table_view_rounded,
             _exporting ? 'กำลังสร้างไฟล์...' : 'ดาวน์โหลดไฟล์สำรอง (Excel)',
-            'ตารางโครงการพร้อมรูป ยูนิต และผู้ใช้งาน — เปิดใน Excel หรือ Google Sheets ได้',
+            'ตารางโครงการ ยูนิต และผู้ใช้งาน — เปิดใน Excel หรือ Google Sheets ได้',
             _exporting ? null : _downloadExcel,
           ),
           const Divider(),

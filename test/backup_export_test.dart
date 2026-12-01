@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:admin_a2h/models/admin_user.dart';
 import 'package:admin_a2h/models/project.dart';
 import 'package:admin_a2h/services/backup_export.dart';
-import 'package:admin_a2h/services/xlsx_writer.dart';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -34,7 +33,7 @@ NewProject _p(String name, int images) => NewProject(
 );
 
 void main() {
-  test('backup xlsx has 3 sheets, header row and embedded images', () async {
+  test('backup xlsx has 3 sheets and header row, no images', () async {
     final bytes = await buildBackupXlsx(
       projects: [_p('Life Bangna', 2), _p('Plum Condo', 3)],
       users: [
@@ -46,7 +45,6 @@ void main() {
           createdAt: DateTime(2025, 10, 5, 16, 45),
         ),
       ],
-      thumbnail: (b) async => XlsxImage(b, 120, 80),
     );
 
     // เก็บไว้ตรวจด้วยเครื่องมืออื่น
@@ -64,11 +62,11 @@ void main() {
     expect(wb, contains('name="ผู้ใช้งาน"'));
 
     final sheet1 = text('xl/worksheets/sheet1.xml');
-    expect(sheet1, contains('รูปที่ 3')); // คอลัมน์รูปตามจำนวนมากสุด
+    expect(sheet1, isNot(contains('รูปที่'))); // ไม่มีคอลัมน์รูปแล้ว
+    expect(sheet1, contains('จำนวนรูปทั้งหมด'));
     expect(sheet1, contains('A2 &amp; Co &lt;test&gt;')); // escape แล้ว
-    expect(sheet1, contains('<drawing r:id="rId1"/>'));
-    // 2 + 3 = 5 รูป
-    expect(zip.files.where((f) => f.name.startsWith('xl/media/')).length, 5);
+    expect(sheet1, isNot(contains('<drawing')));
+    expect(zip.files.where((f) => f.name.startsWith('xl/media/')), isEmpty);
     expect(text('xl/worksheets/sheet3.xml'), contains('05/10/2568 16:45 น.'));
     expect(text('xl/worksheets/sheet2.xml'), contains('A-101'));
   });

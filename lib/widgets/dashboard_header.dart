@@ -1,5 +1,8 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
+import '../services/admin_notifications.dart';
 import '../theme/app_colors.dart';
 
 /// Top banner: title on the left, faded building photo on the right,
@@ -12,7 +15,6 @@ class DashboardHeader extends StatelessWidget {
     required this.username,
     required this.onLogout,
     this.onMenu,
-    this.notificationCount = 0,
     this.compact = false,
     this.icon,
   });
@@ -30,10 +32,14 @@ class DashboardHeader extends StatelessWidget {
 
   /// Shown as a hamburger button when the sidebar is collapsed into a drawer.
   final VoidCallback? onMenu;
-  final int notificationCount;
 
   @override
   Widget build(BuildContext context) {
+    // กด Enter/Tab ในฟอร์ม ห้ามโฟกัสวิ่งมาที่ปุ่มบนหัว (กดด้วยเมาส์ได้ตามปกติ)
+    return ExcludeFocusTraversal(child: _build(context));
+  }
+
+  Widget _build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final showPhoto = !compact && constraints.maxWidth >= 640;
@@ -104,7 +110,7 @@ class DashboardHeader extends StatelessWidget {
                       ),
                     ),
                   ),
-                  _NotificationBell(count: notificationCount),
+                  const _NotificationBell(),
                   const SizedBox(width: 10),
                   _AccountChip(username: username, onLogout: onLogout),
                 ],
@@ -247,12 +253,48 @@ class _PageFadePainter extends CustomPainter {
   bool shouldRepaint(_PageFadePainter old) => true;
 }
 
+/// กระดิ่ง: ตัวเลข = แจ้งเตือนที่ยังไม่อ่าน กดแล้วเปิดรายการ (และถือว่าอ่านแล้ว)
 class _NotificationBell extends StatelessWidget {
-  const _NotificationBell({required this.count});
-  final int count;
+  const _NotificationBell();
+
+  Future<void> _open(BuildContext context) async {
+    final store = AdminNotifications.instance;
+    final box = context.findRenderObject() as RenderBox?;
+    final screen = MediaQuery.sizeOf(context);
+    final pos = box?.localToGlobal(Offset.zero) ?? Offset.zero;
+    final width = math.min(380.0, screen.width - 24);
+    // ชิดขอบขวาของกระดิ่ง แต่ไม่ล้นจอ
+    final left = (pos.dx + (box?.size.width ?? 0) - width).clamp(
+      12.0,
+      screen.width - width - 12,
+    );
+    final top = pos.dy + (box?.size.height ?? 0) + 8;
+    // จำว่ารายการไหน "ใหม่" ตอนเปิด แล้วค่อยทำเป็นอ่านแล้ว
+    final unread = {
+      for (final n in store.items)
+        if (store.isUnread(n)) n.key,
+    };
+    store.markAllRead();
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black12,
+      builder: (ctx) => Stack(
+        children: [
+          Positioned(
+            left: left,
+            top: top,
+            width: width,
+            child: _NotificationPanel(unread: unread),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final store = AdminNotifications.instance;
+    store.load();
     return Container(
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.9),
@@ -264,16 +306,181 @@ class _NotificationBell extends StatelessWidget {
           ),
         ],
       ),
-      child: IconButton(
-        tooltip: 'การแจ้งเตือน',
-        onPressed: () {},
-        icon: Badge(
-          isLabelVisible: count > 0,
-          label: Text('$count'),
-          child: const Icon(
-            Icons.notifications_rounded,
-            color: AppColors.primary,
-          ),
+      child: ListenableBuilder(
+        listenable: store,
+        builder: (context, _) {
+          final count = store.unreadCount;
+          return IconButton(
+            tooltip: 'การแจ้งเตือน',
+            onPressed: () => _open(context),
+            icon: Badge(
+              isLabelVisible: count > 0,
+              label: Text(count > 9 ? '9+' : '$count'),
+              child: const Icon(
+                Icons.notifications_rounded,
+                color: AppColors.primary,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _NotificationPanel extends StatelessWidget {
+  const _NotificationPanel({required this.unread});
+
+  /// key ของรายการที่ยังไม่อ่านตอนเปิด (แสดงจุดสีฟ้า)
+  final Set<String> unread;
+
+  static (IconData, Color) _look(AdminNoticeKind k) => switch (k) {
+    AdminNoticeKind.newUser => (Icons.person_add_alt_1_rounded, AppColors.blue),
+    AdminNoticeKind.like => (Icons.favorite_rounded, const Color(0xFFE5484D)),
+    AdminNoticeKind.promoEnd => (
+      Icons.local_offer_rounded,
+      const Color(0xFFB86E00),
+    ),
+  };
+
+  static String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.isNegative || d.inMinutes < 1) return 'เมื่อสักครู่';
+    if (d.inHours < 1) return '${d.inMinutes} นาทีที่แล้ว';
+    if (d.inDays < 1) return '${d.inHours} ชั่วโมงที่แล้ว';
+    if (d.inDays == 1) return 'เมื่อวาน';
+    return '${d.inDays} วันที่แล้ว';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = AdminNotifications.instance.items;
+    return Material(
+      color: Colors.white,
+      elevation: 10,
+      shadowColor: Colors.black26,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 16, 18, 10),
+              child: Text(
+                'การแจ้งเตือน',
+                style: TextStyle(
+                  color: AppColors.navy,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            if (items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 36, horizontal: 18),
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.notifications_none_rounded,
+                      size: 40,
+                      color: AppColors.hint,
+                    ),
+                    SizedBox(height: 8),
+                    Text(
+                      'ยังไม่มีการแจ้งเตือน',
+                      style: TextStyle(color: AppColors.hint),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  itemCount: items.length,
+                  separatorBuilder: (_, _) =>
+                      const Divider(height: 1, indent: 64),
+                  itemBuilder: (context, i) {
+                    final n = items[i];
+                    final (icon, color) = _look(n.kind);
+                    final isNew = unread.contains(n.key);
+                    return Container(
+                      color: isNew ? const Color(0xFFF2F7FF) : null,
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CircleAvatar(
+                            radius: 18,
+                            backgroundColor: color.withValues(alpha: 0.12),
+                            child: Icon(icon, size: 19, color: color),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  n.title,
+                                  style: const TextStyle(
+                                    color: AppColors.navy,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  n.body,
+                                  style: const TextStyle(
+                                    color: AppColors.navy,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  n.kind == AdminNoticeKind.promoEnd
+                                      ? 'แจ้งล่วงหน้า 7 วัน'
+                                      : _ago(n.at),
+                                  style: const TextStyle(
+                                    color: AppColors.hint,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (isNew)
+                            Container(
+                              margin: const EdgeInsets.only(top: 6, left: 6),
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: AppColors.blue,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+              ),
+            const Divider(height: 1),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(18, 10, 18, 12),
+              child: Text(
+                'เปิด/ปิดแต่ละประเภทได้ที่ ตั้งค่าระบบ › การแจ้งเตือน',
+                style: TextStyle(color: AppColors.hint, fontSize: 11.5),
+              ),
+            ),
+          ],
         ),
       ),
     );

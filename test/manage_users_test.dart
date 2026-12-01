@@ -1,3 +1,4 @@
+import 'package:admin_a2h/models/admin_user.dart';
 import 'package:admin_a2h/pages/manage_users_page.dart';
 import 'package:admin_a2h/services/user_store.dart';
 import 'package:flutter/material.dart';
@@ -12,7 +13,51 @@ void main() {
 
     SharedPreferences.setMockInitialValues({});
     final store = UserStore.instance..debugReset();
-    await tester.runAsync(store.load);
+    await tester.runAsync(() async {
+      await store.load();
+      expect(store.users, isEmpty); // ไม่มีข้อมูลตัวอย่างแล้ว
+      for (final u in [
+        AdminUser(
+          id: 'u1',
+          name: 'ศิริพรรณ รัตนชัยวณิชกุล',
+          email: 'siriphan@example.com',
+          phone: '082-123-4567',
+          createdAt: DateTime(2025, 10, 12, 14, 32),
+        ),
+        AdminUser(
+          id: 'u2',
+          name: 'Thanakrit Wongsa',
+          email: 'thanakrit@gmail.com',
+          phone: '091-987-6543',
+          createdAt: DateTime(2025, 10, 10, 9, 20),
+        ),
+        AdminUser(
+          id: 'u3',
+          name: 'Natcha Srisuk',
+          email: 'natcha@hotmail.com',
+          phone: '080-555-1212',
+          role: 'ผู้ดูแลระบบ',
+          createdAt: DateTime(2025, 10, 5, 16, 45),
+        ),
+        AdminUser(
+          id: 'u4',
+          name: 'Pongsakorn J.',
+          email: 'pongsakorn@gmail.com',
+          phone: '063-777-8888',
+          status: 'ระงับใช้งาน',
+          createdAt: DateTime(2025, 10, 1, 11, 12),
+        ),
+        AdminUser(
+          id: 'u5',
+          name: 'Kanyanat Boonma',
+          email: 'kanyanat@gmail.com',
+          phone: '089-222-3333',
+          createdAt: DateTime(2025, 9, 28, 13, 27),
+        ),
+      ]) {
+        await store.add(u);
+      }
+    });
 
     await tester.pumpWidget(
       MaterialApp(

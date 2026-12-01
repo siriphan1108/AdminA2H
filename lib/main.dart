@@ -4,9 +4,12 @@ import 'package:google_fonts/google_fonts.dart';
 import 'pages/dashboard_page.dart';
 import 'pages/login_page.dart';
 import 'services/admin_auth.dart';
+import 'services/analytics_store.dart';
 import 'services/project_store.dart';
 import 'services/supabase_backend.dart';
 import 'services/supabase_projects.dart';
+import 'services/supabase_users.dart';
+import 'services/user_store.dart';
 import 'theme/app_colors.dart';
 
 Future<void> main() async {
@@ -14,6 +17,23 @@ Future<void> main() async {
   await initSupabase();
   AdminAuth.instance.useBackend(SupabaseAuthBackend());
   ProjectStore.instance.useBackend(SupabaseProjectBackend());
+  // โครงการเปลี่ยนที่ไหนก็ตาม → โหลดใหม่ (เฉพาะตอนเข้าสู่ระบบอยู่)
+  listenProjectChanges(() {
+    if (AdminAuth.instance.current != null) ProjectStore.instance.reload();
+  });
+  // เข้าสู่ระบบแล้ว → โหลดยอดกดใจสำหรับรายงาน "ความสนใจ"
+  AdminAuth.instance.addListener(() {
+    if (AdminAuth.instance.current != null) loadLikeStats();
+  });
+  listenLikeChanges(() {
+    if (AdminAuth.instance.current != null) loadLikeStats();
+  });
+  AnalyticsStore.instance.fetcher = fetchDailyStats;
+  listenAppEvents(AnalyticsStore.instance.changed);
+  UserStore.instance.useBackend(SupabaseUserBackend());
+  listenUserChanges(() {
+    if (AdminAuth.instance.current != null) UserStore.instance.reload();
+  });
   runApp(const AdminApp());
 }
 

@@ -27,7 +27,11 @@ class AddProjectPage extends StatefulWidget {
     this.onSaved,
     this.editing,
     this.initialStep = 0,
+    this.guard,
   });
+
+  /// ให้หน้าแม่ถามได้ว่ามีข้อมูลที่กรอกค้างไว้ยังไม่บันทึกหรือไม่
+  final UnsavedChangesGuard? guard;
 
   /// โครงการเดิมที่จะแก้ไข (null = เพิ่มโครงการใหม่)
   final NewProject? editing;
@@ -47,6 +51,14 @@ class AddProjectPage extends StatefulWidget {
 
   @override
   State<AddProjectPage> createState() => _AddProjectPageState();
+}
+
+/// หน้าแม่สร้างไว้ แล้วส่งให้ [AddProjectPage] ลงทะเบียนตัวเช็ก
+class UnsavedChangesGuard {
+  bool Function()? _check;
+
+  /// true = มีข้อมูลที่กรอก/แก้ค้างไว้และยังไม่บันทึก
+  bool get hasChanges => _check?.call() ?? false;
 }
 
 class _AddProjectPageState extends State<AddProjectPage> {
@@ -173,6 +185,10 @@ class _AddProjectPageState extends State<AddProjectPage> {
   final _contactPhoneCtrl = TextEditingController();
   final _contactEmailCtrl = TextEditingController();
 
+  // การเผยแพร่: 'published' = ทันที, 'scheduled' = ตั้งเวลา, 'draft' = ฉบับร่าง
+  String _publishMode = 'published';
+  DateTime? _publishAt;
+
   List<TextEditingController> get _allControllers => [
     _nameCtrl,
     _developerCtrl,
@@ -208,7 +224,30 @@ class _AddProjectPageState extends State<AddProjectPage> {
     });
     final e = widget.editing;
     if (e != null) _fillFrom(e);
+    _initialSnapshot = _snapshot();
+    widget.guard?._check = _hasUnsavedChanges;
   }
+
+  late final String _initialSnapshot;
+
+  /// ค่าทุกช่องในฟอร์มรวมเป็นข้อความเดียว ใช้เทียบกับตอนเปิดหน้า
+  String _snapshot() => [
+    for (final c in _allControllers) c.text,
+    _type, _province, _district, _subdistrict, _pin,
+    (_facilities.toList()..sort()).join('|'),
+    _customFacilities.join('|'),
+    for (final u in _units)
+      [u.unitNo.text, u.area.text, u.floor.text, u.roomType, u.bedrooms,
+        u.bathrooms, u.size, u.direction].join('~'),
+    _units.length,
+    for (final img in _images) identityHashCode(img),
+    _downPercent, _commonOn, _commonUnit, _serviceOn, _otherOn,
+    _commissionBase, _status, _saleStart, _promoEnd,
+    _publishMode, _publishAt,
+  ].join('\u0001');
+
+  bool _hasUnsavedChanges() =>
+      mounted && !_saving && _snapshot() != _initialSnapshot;
 
   /// โหมดแก้ไข: ใส่ข้อมูลเดิมลงทุกช่อง
   void _fillFrom(NewProject e) {
@@ -294,10 +333,18 @@ class _AddProjectPageState extends State<AddProjectPage> {
     _contactNameCtrl.text = e.contactName;
     _contactPhoneCtrl.text = e.contactPhone;
     _contactEmailCtrl.text = e.contactEmail;
+
+    // การเผยแพร่
+    _publishMode = switch (e.visibility) {
+      'draft' || 'scheduled' => e.visibility,
+      _ => 'published',
+    };
+    _publishAt = e.isScheduled ? e.publishAt : null;
   }
 
   @override
   void dispose() {
+    if (widget.guard?._check == _hasUnsavedChanges) widget.guard?._check = null;
     _scroll.dispose();
     for (final c in _allControllers) {
       c.dispose();
@@ -321,6 +368,45 @@ class _AddProjectPageState extends State<AddProjectPage> {
   /// วันที่แบบ พ.ศ. เช่น 01/05/2569
   String _fmtDate(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year + 543}';
+
+  /// เช่น 01/05/2569 เวลา 09:30 น.
+  String _fmtDateTime(DateTime d) =>
+      '${_fmtDate(d)} เวลา ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')} น.';
+
+  /// เลือกวัน แล้วเลือกเวลา สำหรับตั้งเวลาโพสต์
+  Future<void> _pickPublishAt() async {
+    final now = DateTime.now();
+    final base = _publishAt ?? now.add(const Duration(hours: 1));
+    final d = await showThaiDatePicker(
+      context: context,
+      title: 'วันที่จะโพสต์',
+      initialDate: base.isBefore(now) ? now : base,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: DateTime(now.year + 2),
+    );
+    if (d == null || !mounted) return;
+    final t = await showTimePicker(
+      context: context,
+      helpText: 'เวลาที่จะโพสต์',
+      cancelText: 'ยกเลิก',
+      confirmText: 'ตกลง',
+      hourLabelText: 'ชั่วโมง',
+      minuteLabelText: 'นาที',
+      initialTime: TimeOfDay(hour: base.hour, minute: base.minute),
+      initialEntryMode: TimePickerEntryMode.input,
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+    if (t == null) return;
+    setState(() {
+      _publishAt = DateTime(d.year, d.month, d.day, t.hour, t.minute);
+    });
+    if (!_publishAt!.isAfter(DateTime.now())) {
+      _snack('เวลาโพสต์ต้องเป็นเวลาในอนาคต', error: true);
+    }
+  }
 
   void _snack(String msg, {bool error = false}) {
     ScaffoldMessenger.of(context)
@@ -358,9 +444,7 @@ class _AddProjectPageState extends State<AddProjectPage> {
           _developerCtrl.text.trim().isNotEmpty &&
           _province != null &&
           _district != null &&
-          _subdistrict != null &&
-          _addressCtrl.text.trim().isNotEmpty &&
-          _pin != null,
+          _addressCtrl.text.trim().isNotEmpty,
     1 => _images.isNotEmpty,
     2 => (_num(_startPriceCtrl) ?? 0) > 0,
     3 => double.tryParse(_percentCtrl.text) != null,
@@ -378,10 +462,6 @@ class _AddProjectPageState extends State<AddProjectPage> {
     final form = _formKeys[_step].currentState;
     if (form != null && !form.validate()) {
       _snack('กรุณากรอกข้อมูลที่จำเป็นให้ครบ', error: true);
-      return false;
-    }
-    if (_step == 0 && _pin == null) {
-      _snack('กรุณาปักหมุดตำแหน่งโครงการบนแผนที่', error: true);
       return false;
     }
     if (_step == 1 && _images.isEmpty) {
@@ -513,6 +593,17 @@ class _AddProjectPageState extends State<AddProjectPage> {
       }
     }
 
+    if (_publishMode == 'scheduled') {
+      if (_publishAt == null) {
+        _snack('กรุณาเลือกวันและเวลาที่จะโพสต์', error: true);
+        return;
+      }
+      if (!_publishAt!.isAfter(DateTime.now())) {
+        _snack('เวลาโพสต์ต้องเป็นเวลาในอนาคต', error: true);
+        return;
+      }
+    }
+
     setState(() => _saving = true);
     final project = NewProject(
       name: _nameCtrl.text.trim(),
@@ -520,7 +611,7 @@ class _AddProjectPageState extends State<AddProjectPage> {
       developer: _developerCtrl.text.trim(),
       province: _province!,
       district: _district!,
-      subDistrict: _subdistrict!,
+      subDistrict: _subdistrict ?? '', // ไม่มีช่องนี้แล้ว: คงค่าเดิมตอนแก้ไข
       address: _addressCtrl.text.trim(),
       imageBytes: List.of(_images),
       facilities: [
@@ -528,8 +619,8 @@ class _AddProjectPageState extends State<AddProjectPage> {
         ..._customFacilities,
       ],
       units: _units.map((u) => u.toUnit()).where((u) => !u.isEmpty).toList(),
-      latitude: _pin!.latitude,
-      longitude: _pin!.longitude,
+      latitude: _pin?.latitude, // ไม่บังคับปักหมุด
+      longitude: _pin?.longitude,
       startPrice: _num(_startPriceCtrl)!,
       maxPrice: _num(_maxPriceCtrl),
       contractPrice: _num(_contractPriceCtrl),
@@ -557,6 +648,11 @@ class _AddProjectPageState extends State<AddProjectPage> {
       discountUntil: widget.editing?.discountUntil ?? '',
     );
 
+    // เผยแพร่ทันที / ตั้งเวลาโพสต์ / ฉบับร่าง (เลือกในขั้นสุดท้าย)
+    project
+      ..visibility = _publishMode
+      ..publishAt = _publishMode == 'scheduled' ? _publishAt : null;
+
     final old = widget.editing;
     final String? warning;
     try {
@@ -574,9 +670,15 @@ class _AddProjectPageState extends State<AddProjectPage> {
     setState(() => _saving = false);
     _snack(
       warning ??
-          (old == null
-              ? 'บันทึกโครงการ "${project.name}" เรียบร้อยแล้ว'
-              : 'บันทึกการแก้ไข "${project.name}" เรียบร้อยแล้ว'),
+          switch (_publishMode) {
+            'draft' => 'บันทึก "${project.name}" เป็นฉบับร่างแล้ว (ยังไม่แสดงในแอป)',
+            'scheduled' =>
+              'ตั้งเวลาโพสต์ "${project.name}" ไว้ ${_fmtDateTime(_publishAt!)} แล้ว',
+            _ =>
+              old == null
+                  ? 'เผยแพร่โครงการ "${project.name}" เรียบร้อยแล้ว'
+                  : 'บันทึกการแก้ไข "${project.name}" เรียบร้อยแล้ว',
+          },
     );
     widget.onSaved?.call();
   }
@@ -597,7 +699,6 @@ class _AddProjectPageState extends State<AddProjectPage> {
             username: widget.username,
             onMenu: widget.onMenu,
             onLogout: widget.onLogout,
-            notificationCount: 3,
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -914,8 +1015,16 @@ class _AddProjectPageState extends State<AddProjectPage> {
                 color: Colors.white,
               ),
             )
-          : const Icon(Icons.save_rounded),
-      label: Text(_isEdit ? 'บันทึกการแก้ไข' : 'บันทึกโครงการ'),
+          : Icon(switch (_publishMode) {
+              'draft' => Icons.edit_note_rounded,
+              'scheduled' => Icons.schedule_send_rounded,
+              _ => Icons.save_rounded,
+            }),
+      label: Text(switch (_publishMode) {
+        'draft' => 'บันทึกฉบับร่าง',
+        'scheduled' => 'ตั้งเวลาโพสต์',
+        _ => _isEdit ? 'บันทึกการแก้ไข' : 'เผยแพร่โครงการ',
+      }),
       style: FilledButton.styleFrom(
         minimumSize: const Size.fromHeight(50),
         backgroundColor: AppColors.primary,
@@ -1201,34 +1310,6 @@ class _AddProjectPageState extends State<AddProjectPage> {
               ),
               required: true,
             ),
-            _field(
-              'แขวง/ตำบล',
-              _AutoField(
-                controller: _subdistrictCtrl,
-                enabled: _district != null,
-                options: () =>
-                    _addr?.subdistricts(_province, _district) ?? const [],
-                decoration: _dec(
-                  hint: _district == null
-                      ? 'เลือกเขต/อำเภอก่อน'
-                      : 'พิมพ์หรือเลือกแขวง/ตำบล',
-                  suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded),
-                ),
-                onChanged: (v) {
-                  final t = v.trim();
-                  final list =
-                      _addr?.subdistricts(_province, _district) ?? const [];
-                  final next = list.contains(t) ? t : null;
-                  if (next != _subdistrict) {
-                    setState(() => _subdistrict = next);
-                  }
-                },
-                validator: (_) => _subdistrict == null
-                    ? 'กรุณาเลือกแขวง/ตำบลจากรายการ'
-                    : null,
-              ),
-              required: true,
-            ),
           ],
         ),
         const SizedBox(height: 18),
@@ -1244,9 +1325,8 @@ class _AddProjectPageState extends State<AddProjectPage> {
         ),
         const SizedBox(height: 18),
         _field(
-          'ตำแหน่งบนแผนที่',
+          'ตำแหน่งบนแผนที่ (ไม่บังคับ)',
           MapPinPicker(value: _pin, onChanged: (p) => setState(() => _pin = p)),
-          required: true,
         ),
         const SizedBox(height: 24),
         _unitsBlock(),
@@ -1850,7 +1930,11 @@ class _AddProjectPageState extends State<AddProjectPage> {
               'สถานะโครงการ',
               _dropdown<String>(
                 value: _status,
-                items: kProjectStatuses,
+                // "ปิดการขาย" เปลี่ยนได้จากป้ายสถานะในหน้าจัดการโครงการ
+                items: [
+                  for (final s in kProjectStatuses)
+                    if (s != 'ปิดการขาย' || _status == s) s,
+                ],
                 onChanged: (v) => setState(() => _status = v ?? _status),
               ),
             ),
@@ -1863,6 +1947,146 @@ class _AddProjectPageState extends State<AddProjectPage> {
   // ---------------------------- 5. ติดต่อสอบถาม -----------------------------
 
   Widget _contactSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _contactFields(),
+        const SizedBox(height: 24),
+        const Divider(height: 1),
+        const SizedBox(height: 20),
+        _publishOptions(),
+      ],
+    );
+  }
+
+  /// เลือกว่าจะเผยแพร่ทันที / ตั้งเวลาโพสต์ / เก็บเป็นฉบับร่าง
+  Widget _publishOptions() {
+    Widget option(String mode, IconData icon, String title, String sub) {
+      final on = _publishMode == mode;
+      return InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          setState(() => _publishMode = mode);
+          if (mode == 'scheduled' && _publishAt == null) _pickPublishAt();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: on ? const Color(0xFFEAF2FF) : Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: on ? AppColors.primary : const Color(0xFFD9E2F0),
+              width: on ? 2 : 1,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                on ? Icons.radio_button_checked : Icons.radio_button_off,
+                color: on ? AppColors.primary : AppColors.hint,
+                size: 22,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(icon, size: 18, color: AppColors.navy),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            title,
+                            style: const TextStyle(
+                              color: AppColors.navy,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      sub,
+                      style: const TextStyle(
+                        color: AppColors.hint,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'การเผยแพร่',
+          style: TextStyle(
+            color: AppColors.navy,
+            fontWeight: FontWeight.w700,
+            fontSize: 16,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _Grid(
+          maxCols: 3,
+          children: [
+            option(
+              'published',
+              Icons.public_rounded,
+              'เผยแพร่ทันที',
+              'ลูกค้าเห็นในแอปทันทีหลังบันทึก',
+            ),
+            option(
+              'scheduled',
+              Icons.schedule_rounded,
+              'ตั้งเวลาโพสต์',
+              'ขึ้นในแอปเองเมื่อถึงวันและเวลาที่เลือก',
+            ),
+            option(
+              'draft',
+              Icons.edit_note_rounded,
+              'บันทึกเป็นฉบับร่าง',
+              'เก็บไว้ก่อน ยังไม่แสดงในแอป มาแก้หรือเผยแพร่ทีหลังได้',
+            ),
+          ],
+        ),
+        if (_publishMode == 'scheduled') ...[
+          const SizedBox(height: 14),
+          SizedBox(
+            width: 360,
+            child: TextFormField(
+              key: ValueKey(_publishAt),
+              initialValue: _publishAt == null
+                  ? ''
+                  : _fmtDateTime(_publishAt!),
+              readOnly: true,
+              onTap: _pickPublishAt,
+              decoration: _dec(
+                hint: 'เลือกวันและเวลาที่จะโพสต์',
+                prefixIcon: const Icon(
+                  Icons.event_rounded,
+                  color: AppColors.blue,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _contactFields() {
     return _Grid(
       maxCols: 3,
       children: [

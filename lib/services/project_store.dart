@@ -17,6 +17,9 @@ abstract class ProjectBackend {
   Future<void> insert(NewProject p);
   Future<void> update(NewProject old, NewProject p);
   Future<void> delete(NewProject p);
+
+  /// เปลี่ยนแค่สถานะการขาย/การแสดงในแอป (ไม่อัปโหลดรูปใหม่)
+  Future<void> setStatus(NewProject p, String status, String visibility);
 }
 
 /// บันทึกขึ้นเซิร์ฟเวอร์ไม่สำเร็จ — [message] เป็นภาษาไทยสำหรับแสดงผู้ใช้
@@ -46,7 +49,8 @@ class ProjectStore extends ChangeNotifier {
 
   /// โหลดใหม่จากเซิร์ฟเวอร์ (เช่น หลังเข้าสู่ระบบ)
   Future<void> reload() {
-    _items.clear();
+    // เซิร์ฟเวอร์: เก็บรายการเดิมไว้บนจอจนกว่าข้อมูลใหม่จะมา (ตารางไม่กะพริบ)
+    if (_remote == null) _items.clear();
     _loading = null;
     return load();
   }
@@ -144,6 +148,31 @@ class ProjectStore extends ChangeNotifier {
     _imagesNotStored.remove(old);
     notifyListeners();
     return _persist(changed: updated);
+  }
+
+  /// เปลี่ยนสถานะการขาย และ/หรือ เผยแพร่ในแอป ↔ ฉบับร่าง
+  Future<String?> setStatus(
+    NewProject p, {
+    String? status,
+    String? visibility,
+  }) async {
+    await load();
+    final s = status ?? p.status;
+    final v = visibility ?? p.visibility;
+    final remote = _remote;
+    if (remote != null) {
+      try {
+        await remote.setStatus(p, s, v);
+      } catch (e) {
+        throw ProjectSaveException(_err(e));
+      }
+    }
+    p
+      ..status = s
+      ..visibility = v;
+    if (v != 'scheduled') p.publishAt = null;
+    notifyListeners();
+    return remote != null ? null : _persist(changed: p);
   }
 
   Future<String?> remove(NewProject p) async {
